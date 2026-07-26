@@ -248,7 +248,7 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
     }
     println!("-----------------------------------------------");
 
-    // Size on disk
+    // Size on disk (left-aligned, unchanged style)
     if let Some(size_bytes) = size_data["size_on_disk"].as_u64() {
         let size_gb = size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         println!("{:<20}: {:.4} GB", "Chain size on disk", size_gb);
@@ -259,7 +259,7 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
         println!("{:<20}: (not available)", "Chain size on disk");
     }
 
-    // Estimated + chain height (from tip getblockchaininfo)
+    // Estimated + chain height (left-aligned)
     let estimated = size_data["estimatedheight"]
         .as_i64()
         .or_else(|| size_data["estimatedHeight"].as_i64());
@@ -284,7 +284,6 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
     if pools.is_empty() {
         println!("Value pools data not available from this node.");
     } else {
-        // Preferred order — supports both "lockbox" and legacy "deferred"
         let preferred = [
             "transparent",
             "sprout",
@@ -309,7 +308,8 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
                     "lockbox" | "deferred" => "Lockbox",
                     _ => desired,
                 };
-                println!("{:<20}: {:.8} ZEC", name, val);
+                // Right-aligned ZEC values only
+                println!("{:<20}: {:>18.8} ZEC", name, val);
             }
         }
     }
@@ -327,7 +327,7 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
         .map(get_pool_value)
         .sum();
 
-    println!("{:<20}: {:.8} ZEC\n", "Total Shielded", shielded_total);
+    println!("{:<20}: {:>18.8} ZEC\n", "Total Shielded", shielded_total);
 }
 
 fn extract_supply_info(client: &ZcashClient) -> Result<()> {
