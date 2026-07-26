@@ -169,7 +169,7 @@ fn main() -> Result<()> {
             "Exit",
         ];
         let selection = Select::new()
-            .with_prompt("Rusty-Zechub — Zebra RPC Explorer")
+            .with_prompt("Rusty-Zechub")
             .items(&options)
             .default(0)
             .interact()?;
