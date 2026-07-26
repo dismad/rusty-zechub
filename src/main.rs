@@ -17,32 +17,52 @@ struct ZcashClient {
 }
 
 impl ZcashClient {
-    fn new(base_url: &str, port: u16) -> Result<Self> {
-        let cookie_path = PathBuf::from("/var/lib/zebrad-rpc/.cookie");
-        let (username, password) = if cookie_path.exists() {
-            let content = fs::read_to_string(&cookie_path)
-                .context("Failed to read Zebra .cookie file")?;
-            if let Some(pos) = content.find(':') {
-                (
-                    "__cookie__".to_string(),
-                    content[pos + 1..].trim().to_string(),
-                )
-            } else {
-                ("".to_string(), "".to_string())
-            }
+    fn new(rpc_url: &str, cookie_path: Option<&PathBuf>) -> Result<Self> {
+        let mut username = String::new();
+        let mut password = String::new();
+
+        // Explicit path takes priority, otherwise try common locations
+        let paths_to_try: Vec<PathBuf> = if let Some(p) = cookie_path {
+            vec![p.clone()]
         } else {
-            ("".to_string(), "".to_string())
+            vec![
+                PathBuf::from("/var/lib/zebrad-rpc/.cookie"),
+                PathBuf::from(format!(
+                    "{}/.cache/zebra/.cookie",
+                    std::env::var("HOME").unwrap_or_default()
+                )),
+                PathBuf::from("./.cookie"),
+            ]
         };
-        let full_url = format!("{}:{}", base_url, port);
+
+        for path in &paths_to_try {
+            if path.exists() {
+                let content = fs::read_to_string(path)
+                    .context(format!("Failed to read cookie at {:?}", path))?;
+                if let Some(pos) = content.find(':') {
+                    username = "__cookie__".to_string();
+                    password = content[pos + 1..].trim().to_string();
+                    println!("Using cookie: {}", path.display());
+                    break;
+                }
+            }
+        }
+
+        if username.is_empty() {
+            eprintln!("Warning: no valid cookie found — RPC may fail if auth is required");
+        }
+
         let http = Client::new();
         let instance = Self {
-            url: full_url,
+            url: rpc_url.to_string(),
             username,
             password,
             http,
         };
+
+        // Quick connectivity check
         instance.call("getinfo", None)?;
-        println!("Successfully connected to Zebra node\n");
+        println!("Successfully connected to Zebra node at {}\n", rpc_url);
         Ok(instance)
     }
 
@@ -54,7 +74,8 @@ impl ZcashClient {
             "method": method,
             "params": params
         });
-        let resp = self.http
+        let resp = self
+            .http
             .post(&self.url)
             .basic_auth(&self.username, Some(&self.password))
             .json(&body)
@@ -70,12 +91,66 @@ impl ZcashClient {
     }
 }
 
+fn parse_args() -> (String, Option<PathBuf>) {
+    let mut rpc_url = std::env::var("ZEBRA_RPC_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:8232".to_string());
+    let mut cookie: Option<PathBuf> = std::env::var("ZEBRA_COOKIE_PATH")
+        .ok()
+        .map(PathBuf::from);
+
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--rpc-url" => {
+                if i + 1 < args.len() {
+                    rpc_url = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    eprintln!("--rpc-url requires a value");
+                    std::process::exit(1);
+                }
+            }
+            "--cookie" => {
+                if i + 1 < args.len() {
+                    cookie = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else {
+                    eprintln!("--cookie requires a path");
+                    std::process::exit(1);
+                }
+            }
+            "--help" | "-h" => {
+                println!(
+                    "Usage: rusty-zechub [OPTIONS]\n\n\
+                     Options:\n\
+                       --rpc-url <URL>     Zebra RPC endpoint (default: http://127.0.0.1:8232)\n\
+                       --cookie <PATH>     Path to Zebra .cookie file\n\
+                       -h, --help          Show this help\n\n\
+                     Environment variables:\n\
+                       ZEBRA_RPC_URL       Same as --rpc-url\n\
+                       ZEBRA_COOKIE_PATH   Same as --cookie"
+                );
+                std::process::exit(0);
+            }
+            other => {
+                eprintln!("Unknown argument: {}", other);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    (rpc_url, cookie)
+}
+
 fn clear() {
     let _ = clearscreen::clear();
 }
 
 fn main() -> Result<()> {
-    let client = ZcashClient::new("http://127.0.0.1", 8232)?;
+    let (rpc_url, cookie_path) = parse_args();
+    let client = ZcashClient::new(&rpc_url, cookie_path.as_ref())?;
+
     loop {
         clear();
         let options = [
@@ -102,11 +177,15 @@ fn main() -> Result<()> {
         match selection {
             0 => display_mnemonic()?,
             1 => visualize_mempool(&client)?,
-            2 => { get_blockchain_info(&client, false)?; },
+            2 => {
+                get_blockchain_info(&client, false)?;
+            }
             3 => extract_supply_info(&client)?,
             4 => extract_supply_at_block(&client)?,
             5 => list_block_transactions(&client)?,
-            6 => { transaction_detail(&client, false)?; },
+            6 => {
+                transaction_detail(&client, false)?;
+            }
             7 => transaction_type(&client)?,
             8 => transaction_date(&client)?,
             9 => block_detail(&client)?,
@@ -157,7 +236,8 @@ fn get_blockchain_info(client: &ZcashClient, quiet: bool) -> Result<Value> {
 }
 
 fn get_pool_value(pool: &Value) -> f64 {
-    pool["chainValue"].as_f64()
+    pool["chainValue"]
+        .as_f64()
         .or_else(|| pool["chainValueZat"].as_i64().map(|v| v as f64 / 100_000_000.0))
         .unwrap_or(0.0)
 }
@@ -168,43 +248,72 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
     }
     println!("-----------------------------------------------");
 
+    // Size on disk
     if let Some(size_bytes) = size_data["size_on_disk"].as_u64() {
         let size_gb = size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-        println!("Chain size on disk : {:.4} GB", size_gb);
+        println!("{:<20}: {:.4} GB", "Chain size on disk", size_gb);
     } else if let Some(block_size) = supply_data["size"].as_u64() {
         let size_mb = block_size as f64 / (1024.0 * 1024.0);
-        println!("This block size : {:.2} MB", size_mb);
+        println!("{:<20}: {:.2} MB", "This block size", size_mb);
     } else {
-        println!("Size on disk : (not available)");
+        println!("{:<20}: (not available)", "Chain size on disk");
     }
+
+    // Estimated + chain height (from tip getblockchaininfo)
+    let estimated = size_data["estimatedheight"]
+        .as_i64()
+        .or_else(|| size_data["estimatedHeight"].as_i64());
+    let chain_height = size_data["blocks"].as_i64();
+
+    println!(
+        "{:<20}: {}",
+        "Estimated Height",
+        estimated.map(|v| v.to_string()).unwrap_or_default()
+    );
+    println!(
+        "{:<20}: {}",
+        "Chain height",
+        chain_height.map(|v| v.to_string()).unwrap_or_default()
+    );
+
+    println!("-----------------------------------------------");
 
     let empty = vec![];
     let pools = supply_data["valuePools"].as_array().unwrap_or(&empty);
 
-        println!("-----------------------------------------------");
-	    if pools.is_empty() {
-		println!("Value pools data not available from this node.");
-	    } else {
-		// Preferred display order (Ironwood before Lockbox)
-		let preferred = ["transparent", "sprout", "sapling", "orchard", "ironwood", "lockbox"];
-		for desired in preferred {
-		    if let Some(pool) = pools.iter().find(|p| {
-		        p.get("id").and_then(|v| v.as_str()) == Some(desired)
-		    }) {
-		        let val = get_pool_value(pool);
-		        let name = match desired {
-		            "transparent" => "Transparent Pool",
-		            "sprout" => "Sprout Pool",
-		            "sapling" => "Sapling Pool",
-		            "orchard" => "Orchard Pool",
-		            "ironwood" => "Ironwood Pool",
-		            "lockbox" => "Lockbox",
-		            _ => desired,
-		        };
-		        println!("{:<18} : {:.8} ZEC", name, val);
-		    }
-		}
-	    }
+    if pools.is_empty() {
+        println!("Value pools data not available from this node.");
+    } else {
+        // Preferred order — supports both "lockbox" and legacy "deferred"
+        let preferred = [
+            "transparent",
+            "sprout",
+            "sapling",
+            "orchard",
+            "ironwood",
+            "lockbox",
+            "deferred",
+        ];
+
+        for desired in preferred {
+            if let Some(pool) = pools.iter().find(|p| {
+                p.get("id").and_then(|v| v.as_str()) == Some(desired)
+            }) {
+                let val = get_pool_value(pool);
+                let name = match desired {
+                    "transparent" => "Transparent Pool",
+                    "sprout" => "Sprout Pool",
+                    "sapling" => "Sapling Pool",
+                    "orchard" => "Orchard Pool",
+                    "ironwood" => "Ironwood Pool",
+                    "lockbox" | "deferred" => "Lockbox",
+                    _ => desired,
+                };
+                println!("{:<20}: {:.8} ZEC", name, val);
+            }
+        }
+    }
+
     println!("-----------------------------------------------");
 
     let shielded_total: f64 = pools
@@ -217,7 +326,8 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
         })
         .map(get_pool_value)
         .sum();
-    println!("Total Shielded     : {:.8} ZEC\n", shielded_total);
+
+    println!("{:<20}: {:.8} ZEC\n", "Total Shielded", shielded_total);
 }
 
 fn extract_supply_info(client: &ZcashClient) -> Result<()> {
@@ -272,14 +382,20 @@ fn transaction_type(client: &ZcashClient) -> Result<()> {
         }
     }
     if let Some(spends) = tx["vShieldedSpend"].as_array() {
-        if !spends.is_empty() { types.push("Sapling Spend"); }
+        if !spends.is_empty() {
+            types.push("Sapling Spend");
+        }
     }
     if let Some(outputs) = tx["vShieldedOutput"].as_array() {
-        if !outputs.is_empty() { types.push("Sapling Output"); }
+        if !outputs.is_empty() {
+            types.push("Sapling Output");
+        }
     }
     if let Some(orchard) = tx.get("orchard").and_then(|o| o.get("actions")) {
         if let Some(arr) = orchard.as_array() {
-            if !arr.is_empty() { types.push("Orchard Action"); }
+            if !arr.is_empty() {
+                types.push("Orchard Action");
+            }
         }
     }
     println!("Transaction Type Analysis:");
