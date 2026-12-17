@@ -291,7 +291,7 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
             "orchard",
             "ironwood",
             "lockbox",
-            "deferred",
+            "fdldf",
         ];
 
         for desired in preferred {
@@ -305,17 +305,26 @@ fn print_supply_with_size(supply_data: &Value, height: Option<i64>, size_data: &
                     "sapling" => "Sapling Pool",
                     "orchard" => "Orchard Pool",
                     "ironwood" => "Ironwood Pool",
-                    "lockbox" | "deferred" => "Lockbox",
+                    "lockbox" => "Lockbox",
+                    "fdldf" => "FDLDF Lockbox",
                     _ => desired,
                 };
-                // Right-aligned ZEC values only
                 println!("{:<20}: {:>18.8} ZEC", name, val);
             }
         }
     }
 
+    // NSM is a separate top-level field (not in valuePools, not part of issued supply)
+    if let Some(nsm) = supply_data.get("nsmValueBalance")
+        .or_else(|| supply_data.get("nsm_value_balance"))
+    {
+        let val = get_pool_value(nsm);
+        println!("{:<20}: {:>18.8} ZEC", "NSM", val);
+    }
+
     println!("-----------------------------------------------");
 
+    // Total Shielded = only the shielded pools
     let shielded_total: f64 = pools
         .iter()
         .filter(|p| {
